@@ -1,0 +1,40 @@
+// MCP sunucusunu alt süreç olarak açar, yeni ve eski protokolle konuşur. Kullanım: node araclar/mcp_kontrol.mjs <PoB xml>
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const xml = process.argv[2], cikti = mkdtempSync(join(tmpdir(), 'usta-mcp-'));
+const p = spawn(process.execPath, [fileURLToPath(new URL('../sunucu.mjs', import.meta.url))], { env: { ...process.env, USTA_CIKTI: cikti }, stdio: ['pipe', 'pipe', 'inherit'] });
+let tampon = '', id = 0, hata = 0; const bek = new Map(), nulls = [];
+p.stdout.setEncoding('utf8').on('data', d => { tampon += d; let i; while ((i = tampon.indexOf('\n')) >= 0) { const s = tampon.slice(0, i); tampon = tampon.slice(i + 1); const m = JSON.parse(s); if (Array.isArray(m)) bek.get('dizi')?.(m); else if (m.id === null) nulls.push(m); else bek.get(m.id)?.(m); } });
+const yolla = s => p.stdin.write((typeof s === 'string' ? s : JSON.stringify(s)) + '\n');
+const sor = (method, params) => new Promise((ok, no) => { const n = ++id; const z = setTimeout(() => no(new Error('cevap yok: ' + method)), 58000); bek.set(n, m => { clearTimeout(z); ok(m); }); yolla({ jsonrpc: '2.0', id: n, method, params }); });
+const ol = (k, n) => { if (!k) hata++; console.log(k ? 'ok  ' : 'HATA', n); };
+const M = v => ({ _meta: { 'io.modelcontextprotocol/protocolVersion': v, 'io.modelcontextprotocol/clientCapabilities': {}, 'io.modelcontextprotocol/clientInfo': { name: 'kontrol', version: '1' } } });
+const Y = M('2026-07-28'), cagir = (name, args, yeni) => sor('tools/call', { name, arguments: args, ...(yeni && Y) });
+try {
+  let r = await sor('server/discover', Y); ol(r.result?.resultType === 'complete' && r.result.supportedVersions[0] === '2026-07-28' && r.result.ttlMs > 0, 'yeni: server/discover');
+  r = await sor('server/discover', M('1900-01-01')); ol(r.error?.code === -32022 && r.error.data.requested === '1900-01-01', 'yeni: desteklenmeyen sürüm');
+  r = await sor('server/discover', {}); ol(r.error?.code === -32602, 'yeni: eksik _meta');
+  r = await sor('tools/list', Y); ol(r.result.tools.length === 5 && r.result.cacheScope === 'public', 'yeni: tools/list');
+  ol(r.result.tools.every(t => /^[a-z_]{1,64}$/.test(t.name) && t.inputSchema.type === 'object' && !/"(oneOf|anyOf|allOf|\$ref|default|format)"/.test(JSON.stringify(t.inputSchema)) && t.annotations.destructiveHint === false), 'şemalar her modele uygun sadelikte');
+  r = await sor('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'eski', version: '1' } }); ol(r.result.protocolVersion === '2025-06-18' && r.result.serverInfo.name === 'poe2-usta', 'eski: initialize');
+  yolla({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  r = await sor('initialize', { protocolVersion: '1999-01-01', capabilities: {} }); ol(r.result.protocolVersion === '2025-11-25', 'eski: bilinmeyen sürüme en yenisi');
+  r = await sor('ping'); ol(JSON.stringify(r.result) === '{}', 'eski: ping');
+  r = await sor('tools/list'); ol(r.result.tools.length === 5 && !r.result.resultType, 'eski: tools/list');
+  r = await cagir('karakter_bak', { kaynak: xml, ad: 'Deneme' }); ol(!r.result.isError && /Hüküm/.test(r.result.content[0].text) && !/undefined|NaN/.test(r.result.content[0].text), 'karakter_bak'); ol(/hepsini yaparsan: Hasar [\d.]+ → [\d.]+, dayanım/.test(r.result.content[0].text) && /KAZANÇ: /.test(r.result.content[0].text), 'önce/sonra hasar ve dayanım var');
+  r = await cagir('karakter_bak', { yetenek: 'Olmayan Yetenek' }); ol(r.result.isError && /Olanlar:/.test(r.result.content[0].text), 'yanlış yetenek adına liste veriyor');
+  r = await cagir('karakter_bak', { esyalar: true }, true); ol(/Takılı eşyalar/.test(r.result.content[0].text) && r.result.resultType === 'complete', 'son karakteri hatırlıyor');
+  r = await cagir('rapor_pdf', { ad: '../../kötü ad' }); const yol = r.result.content[0].text.match(/PDF hazır: (.+)/)?.[1]; ol(yol?.startsWith(cikti) && existsSync(yol), 'rapor_pdf kendi klasöründe kalıyor');
+  r = await cagir('esya_bak', { metin: 'Item Class: Boots\nRarity: Rare\nHızlı Adım\nDaggerfoot Shoes\n--------\nItem Level: 80\n--------\n30% increased Movement Speed\n+35% to Fire Resistance' }); ol(/Ateş Direnci \[kademe/.test(r.result.content[0].text), 'esya_bak');
+  r = await cagir('trade_linki', { parca: 'yuzuk', ates: 30, can: 60 }); ol(/trade2\/search\/poe2/.test(r.result.content[0].text), 'trade_linki');
+  r = await cagir('trade_linki', { parca: 'kanat' }); ol(r.result.isError === true, 'hatalı girdi isError verir');
+  r = await cagir('sozluk', { terim: 'kaçınma' }); ol(/Evasion/.test(r.result.content[0].text), 'sozluk');
+  r = await cagir('yok_boyle_arac', {}); ol(r.error?.code === -32602, 'bilinmeyen araç');
+  r = await sor('resources/list'); ol(r.error?.code === -32601, 'bilinmeyen metot');
+  yolla('{bozuk'); await sor('ping'); ol(nulls.some(n => n.error.code === -32700), 'bozuk satır sunucuyu düşürmüyor');
+  const c = new Promise(ok => p.on('exit', ok)); p.stdin.end(); ol(await Promise.race([c, new Promise(o => setTimeout(o, 5000, 'asılı'))]) === 0, 'girdi kapanınca kapanıyor');
+} catch (h) { hata++; console.log('HATA', h.message); } finally { p.kill(); rmSync(cikti, { recursive: true, force: true }); }
+console.log(hata ? hata + ' HATA' : 'hepsi geçti'); process.exit(hata ? 1 : 0);

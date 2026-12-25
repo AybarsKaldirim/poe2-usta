@@ -1,0 +1,7 @@
+node_modules/
+*.pdf
+*.png
+!resim/ornek-rapor.png
+__pycache__/
+cikti/
+/motor/
